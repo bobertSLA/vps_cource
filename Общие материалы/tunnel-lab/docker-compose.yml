@@ -1,0 +1,28 @@
+services:
+  control:
+    build: .
+    environment:
+      MODE: dev
+      LAB_BIND: 0.0.0.0
+      LAB_DB: /state/lab.sqlite
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - control:/state
+  agent:
+    build: .
+    depends_on:
+      - control
+    command: ["python", "-m", "agent.main"]
+    environment:
+      CONTROL_URL: http://control:8080
+      AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      AGENT_STATE: /state
+    volumes:
+      - agent:/state
+volumes:
+  control:
+  agent:

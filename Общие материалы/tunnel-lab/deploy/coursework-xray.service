@@ -1,0 +1,6 @@
+[Unit]
+Description=VLESS Reality isolated coursework node
+[Service]
+ExecStart=/usr/local/bin/xray run -config /var/lib/coursework/xray/config.json
+Restart=on-failure
+UMask=0077

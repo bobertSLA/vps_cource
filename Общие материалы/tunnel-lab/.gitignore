@@ -1,0 +1,9 @@
+.env
+*.sqlite*
+__pycache__/
+state/
+*.key
+*.pcap*
+*.ovpn
+*.pem
+*.zip
