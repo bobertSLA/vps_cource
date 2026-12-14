@@ -65,60 +65,99 @@ class Agent:
 
     def step(self):
         task = self.transmit("poll", {})
-        if task:
-            driver = self.drivers[task["protocol"]]
-            result = None
-            try:
-                if task["action"] == "apply" and task["generation"] == task["current_generation"]:
-                    result = driver.apply(task)
-                elif task["action"] == "remove" and task["generation"] == task["current_generation"]:
-                    driver.remove(task)
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                self.transmit("fail", {"task_id": task["task_id"]})
-                raise
-            self.transmit("ack", {"task_id": task["task_id"], **(result or {})})
+        if not task:
+            return None
+
+        driver = self.drivers[task["protocol"]]
+
+        # Поколение изменилось — просто подтверждаем устаревшую задачу
+        if task["generation"] != task["current_generation"]:
+            self._ack_task(task["task_id"])
+            return task
+
+        try:
+            result = self._apply_or_remove(driver, task)
+            self._ack_task(task["task_id"], result)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            self.transmit("fail", {"task_id": task["task_id"]})
+            raise
+
         return task
+
+    def _apply_or_remove(self, driver, task):
+        if task["action"] == "apply":
+            return driver.apply(task)
+        if task["action"] == "remove":
+            driver.remove(task)
+            return None
+        raise ValueError(f"unknown action: {task['action']}")
+
+    def _ack_task(self, task_id, result=None):
+        payload = {"task_id": task_id}
+        if result:
+            payload.update(result)
+        self.transmit("ack", payload)
 
     def usage(self):
         for protocol, driver in self.drivers.items():
             try:
-                for ident, source, total in driver.samples():
-                    key = (protocol, ident, source)
-                    previous, epoch = self.last.get(key, (0, 0))
-                    if total < previous:
-                        epoch += 1
-                    self.transmit("usage", {"device_id": ident, "bytes": total,
-                                            "session": f"{protocol}:{self.session}:{source}:{epoch}"})
-                    self.last[key] = (total, epoch)
+                self._collect_samples(protocol, driver)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 print(f"sample: {protocol}: {type(exc).__name__}", flush=True)
+
+    def _collect_samples(self, protocol, driver):
+        for ident, source, total in driver.samples():
+            key = (protocol, ident, source)
+            previous, epoch = self.last.get(key, (0, 0))
+            if total < previous:
+                epoch += 1
+            self.transmit("usage", {
+                "device_id": ident,
+                "bytes": total,
+                "session": f"{protocol}:{self.session}:{source}:{epoch}"
+            })
+            self.last[key] = (total, epoch)
 
 
 def http_transport(base, token):
     def transmit(route, payload):
-        req = Request(base + "/api/v1/agent/" + route, json.dumps(payload).encode(),
-                      {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        req = Request(
+            base + "/api/v1/agent/" + route,
+            json.dumps(payload).encode(),
+            {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        )
         with urlopen(req, timeout=5) as response:
             return json.load(response)
     return transmit
 
 
-def main():
-    os.umask(0o077)
-    root = Path(os.getenv("AGENT_STATE", "state"))
+def build_drivers(root):
+    """Создание драйверов в зависимости от режима."""
     protocols = ("wireguard", "vless", "openvpn")
+
     if os.getenv("AGENT_MODE", "stub") == "linux":
         from agent.driver_openvpn import OpenVPN
         from agent.driver_vless import Reality
-        drivers = {"wireguard": WireGuard(os.getenv("WG_INTERFACE", "wglab")),
-                   "openvpn": OpenVPN(root / "openvpn"),
-                   "vless": Reality(root / "xray")}
-    else:
-        print("adapter=stub tunnel drivers", flush=True)
-        drivers = {p: FileDriver(root / p) for p in protocols}
+        return {
+            "wireguard": WireGuard(os.getenv("WG_INTERFACE", "wglab")),
+            "openvpn": OpenVPN(root / "openvpn"),
+            "vless": Reality(root / "xray"),
+        }
+
+    print("adapter=stub tunnel drivers", flush=True)
+    return {p: FileDriver(root / p) for p in protocols}
+
+
+def main():
+    os.umask(0o077)
+    root = Path(os.getenv("AGENT_STATE", "state"))
+    drivers = build_drivers(root)
     endpoint = os.getenv("CONTROL_URL", "http://127.0.0.1:8080")
-    agent = Agent(http_transport(endpoint, os.environ["AGENT_TOKEN"]), drivers,
-                  os.getenv("NODE_COUNTER_EPOCH", "lab"))
+    agent = Agent(
+        http_transport(endpoint, os.environ["AGENT_TOKEN"]),
+        drivers,
+        os.getenv("NODE_COUNTER_EPOCH", "lab")
+    )
     while True:
         try:
             agent.step()

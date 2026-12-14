@@ -16,15 +16,36 @@ def lab_address(value):
     return ip
 
 
-def wireguard(ident, local_key, server_key, ip):
-    for key in (local_key, server_key):
+def _validate_wireguard_keys(*keys):
+    for key in keys:
         if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", key):
             raise ValueError("invalid WireGuard key")
+
+
+def _validate_device_id(ident):
     if not 1 <= ident <= 253:
         raise ValueError("device ID out of range")
-    return (f"[Interface]\nPrivateKey = {local_key}\nAddress = 10.18.0.{ident + 1}/32\n"
-            f"[Peer]\nPublicKey = {server_key}\nEndpoint = {lab_address(ip)}:51820\n"
-            "AllowedIPs = 10.18.0.0/24\n")
+
+
+def wireguard(ident, local_key, server_key, ip):
+    _validate_wireguard_keys(local_key, server_key)
+    _validate_device_id(ident)
+
+    template = """[Interface]
+PrivateKey = {local_key}
+Address = 10.18.0.{address}/32
+
+[Peer]
+PublicKey = {server_key}
+Endpoint = {endpoint}:51820
+AllowedIPs = 10.18.0.0/24
+"""
+    return template.format(
+        local_key=local_key,
+        address=ident + 1,
+        server_key=server_key,
+        endpoint=lab_address(ip)
+    )
 
 
 def openvpn(certificate, ca, local_key, ip):

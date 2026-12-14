@@ -76,22 +76,34 @@ extendedKeyUsage = serverAuth
     def issue(self, device):
         name = f"device-{device['id']}"
         certificate = self.path / (name + ".crt")
+
         existing = self.serial(name)
         if existing and existing[0] != "V":
             raise ValueError("certificate is no longer valid")
+
         if existing and not certificate.exists():
-            certificate.write_bytes((self.path / "issued" / (existing[3] + ".pem")).read_bytes())
+            archived = self.path / "issued" / (existing[3] + ".pem")
+            certificate.write_bytes(archived.read_bytes())
+
         if not certificate.exists():
-            csr = self.path / "request.csr"
-            csr.write_text(device["material"], encoding="ascii")
-            try:
-                self.openssl("req", "-verify", "-noout", "-in", str(csr))
-                self.ca("-rand_serial", "-extensions", "client", "-in", str(csr), "-subj",
-                        "/CN=" + name, "-out", str(certificate), "-notext")
-            finally:
-                csr.unlink(missing_ok=True)
+            self._sign_certificate(device, name, certificate)
+
+        return self._extract_certificate(certificate)
+
+    def _sign_certificate(self, device, name, certificate):
+        csr = self.path / "request.csr"
+        csr.write_text(device["material"], encoding="ascii")
+        try:
+            self.openssl("req", "-verify", "-noout", "-in", str(csr))
+            self.ca("-rand_serial", "-extensions", "client", "-in", str(csr), "-subj",
+                    "/CN=" + name, "-out", str(certificate), "-notext")
+        finally:
+            csr.unlink(missing_ok=True)
+
+    def _extract_certificate(self, certificate):
+        content = certificate.read_text()
         match = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
-                          certificate.read_text(), re.DOTALL)
+                          content, re.DOTALL)
         if not match:
             raise ValueError("no certificate generated")
         return {"certificate": match[0], "ca": (self.path / "ca.crt").read_text()}
